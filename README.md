@@ -11,7 +11,7 @@ CRRT(지속적 신대체요법) 회로 압력을 읽고 알람 원인과 첫 조
 5. Return 압력 하강 (라인 분리)
 6. 혈액 내 공기 감지
 7. Blood leak 감지 (막 파열)
-8. Citrate 축적 (total/iCa 비 상승)
+8. Futhan(nafamostat) 아나필락시스
 
 각 증례는 회로도와 압력값(P access, P filter, P effluent, P return, TMP, ΔP)을 보여 주고, 원인과 첫 조치를 차례로 묻습니다. 선택지마다 해설이 있고, 페이지 아래에 용어 설명이 있습니다.
 
