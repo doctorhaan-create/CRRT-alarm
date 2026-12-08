@@ -1,0 +1,729 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>CRRT 트러블슈팅 시뮬레이터</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Noto+Sans+KR:wght@400;500;700&display=swap">
+<style>
+/* Layout: bedside CRRT console. Pressure tiles left, action panel + event log right; stacks on phones. Deliberate single dark look (ICU monitor). */
+:root {
+  --bg: #0c141b; --panel: #131e27; --panel2: #192733; --line: #263849;
+  --fg: #dce6ed; --muted: #8197a8; --accent: #e0a85a;
+  --alarm: #ff5263; --warn: #f2b33d; --ok: #5ecf8b;
+  --c-qb: #ff7b85; --c-acc: #ff9aa2; --c-ret: #6fb8ff; --c-fil: #f0cb55; --c-eff: #e8d27a; --c-tmp: #f39b4f; --c-uf: #7fd8c9;
+  --c-hr: #8fe39c; --c-abp: #ff7b85; --c-temp: #c8d5df;
+  --f-num: "Barlow Condensed", "Arial Narrow", "Noto Sans KR", sans-serif;
+  --f-body: "IBM Plex Sans", "Noto Sans KR", system-ui, sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, Consolas, "Noto Sans KR", monospace;
+  color-scheme: dark;
+}
+html, body { background: var(--bg); color: var(--fg); }
+body { font-family: var(--f-body); font-size: 15px; line-height: 1.5; }
+.wrap { max-width: 1240px; margin: 0 auto; padding-block: 20px 48px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+h1, h2, h3 { margin: 0; text-wrap: balance; }
+h1 { font-family: var(--f-num); font-weight: 600; font-size: 2rem; letter-spacing: .02em; }
+.eyebrow { font-size: .72rem; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+.lede { color: var(--muted); max-width: 65ch; margin: 6px 0 0; }
+button { font: inherit; color: inherit; cursor: pointer; }
+button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+header.top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 12px; margin-bottom: 20px; }
+.cases { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.case { text-align: left; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 14px 16px;
+  display: grid; gap: 6px; align-content: start; }
+.case:hover { border-color: var(--accent); }
+.case .meta { display: flex; gap: 8px; align-items: center; font-size: .78rem; color: var(--muted); }
+.tag { font-family: var(--f-mono); font-size: .72rem; padding: 1px 6px; border-radius: 3px; border: 1px solid var(--line); color: var(--fg); }
+.tag.nafamostat { border-color: var(--c-uf); color: var(--c-uf); }
+.tag.heparin { border-color: var(--c-ret); color: var(--c-ret); }
+.tag.em { border-color: var(--alarm); background: var(--alarm); color: var(--bg); }
+.case .alarm-text { font-weight: 600; }
+.btn { background: var(--panel2); border: 1px solid var(--line); border-radius: 5px; padding: 8px 14px; }
+.btn.primary { background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 600; }
+details.ref { margin-top: 24px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px 16px; }
+details.ref summary { cursor: pointer; font-weight: 600; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; font-size: .85rem; margin-top: 10px; min-width: 620px; }
+th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+th { color: var(--muted); font-weight: 500; font-size: .75rem; letter-spacing: .06em; text-transform: uppercase; }
+td.n { font-family: var(--f-mono); white-space: nowrap; }
+.note { color: var(--muted); font-size: .8rem; margin: 8px 0 0; }
+
+.simhead { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: start; margin-bottom: 12px; }
+.simhead .vig { max-width: 70ch; min-width: 0; }
+.clock { font-family: var(--f-num); font-size: 2rem; font-variant-numeric: tabular-nums; line-height: 1; }
+.ctrls { display: flex; gap: 8px; align-items: center; }
+.banner { display: flex; gap: 12px; align-items: center; border: 1px solid var(--alarm); color: var(--alarm); border-radius: 6px;
+  padding: 10px 14px; font-weight: 600; margin-bottom: 12px; }
+.banner.ok { border-color: var(--ok); color: var(--ok); }
+.banner.crit { background: var(--alarm); color: var(--bg); animation: blink 1s steps(2) infinite; }
+@keyframes blink { 50% { opacity: .75; } }
+.traj { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; font-size: .78rem; color: var(--muted); margin-bottom: 14px; }
+.bar { height: 8px; background: var(--panel2); border-radius: 4px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--ok); transition: width .6s, background .6s; }
+.grid { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 16px; }
+@media (max-width: 880px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+.sect { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px; }
+.sect + .sect { margin-top: 12px; }
+.sect h3 { font-size: .72rem; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); font-weight: 500; margin-bottom: 8px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 8px; }
+.tile { background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 8px 10px 6px; min-width: 0; }
+.tile .lb { display: flex; justify-content: space-between; font-size: .7rem; color: var(--muted); letter-spacing: .06em; text-transform: uppercase; }
+.tile .v { font-family: var(--f-num); font-size: 2.2rem; line-height: 1.05; font-variant-numeric: tabular-nums; }
+.tile canvas { display: block; width: 100%; height: 24px; }
+.tile.al { border-color: var(--alarm); }
+.tile.al .lb { color: var(--alarm); }
+.formula { font-family: var(--f-mono); font-size: .75rem; color: var(--muted); margin-top: 10px; }
+.acts h4 { margin: 10px 0 6px; font-size: .72rem; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); font-weight: 500; }
+.acts h4:first-child { margin-top: 0; }
+.ab { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 6px; }
+.ab button { text-align: left; background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; padding: 7px 10px; font-size: .85rem; line-height: 1.3; }
+.ab button:hover:not(:disabled) { border-color: var(--accent); }
+.ab button.dx { border-left: 3px solid var(--accent); }
+.ab button.used { color: var(--muted); }
+.ab button.used::after { content: " ✓"; color: var(--accent); }
+.ab button:disabled { cursor: default; opacity: .6; }
+.log { list-style: none; margin: 0; padding: 0; font-family: var(--f-mono); font-size: .8rem; max-height: 340px; overflow-y: auto; display: grid; gap: 6px; }
+.log li { border-left: 3px solid var(--line); padding: 2px 0 2px 10px; }
+.log li b { color: var(--muted); font-weight: 500; margin-right: 6px; }
+.log li.dx { border-color: var(--accent); }
+.log li.good { border-color: var(--ok); }
+.log li.bad { border-color: var(--alarm); }
+
+.deb { display: grid; gap: 14px; max-width: 820px; }
+.deb .res { font-family: var(--f-num); font-size: 2.4rem; font-weight: 600; line-height: 1.1; }
+.deb .res.win { color: var(--ok); } .deb .res.lose { color: var(--alarm); }
+.stats { display: flex; gap: 28px; flex-wrap: wrap; }
+.stats div { display: grid; }
+.stats strong { font-family: var(--f-num); font-size: 1.8rem; font-variant-numeric: tabular-nums; }
+.deb ul { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+.chk { list-style: none; padding: 0 !important; }
+.chk li::before { content: "✗ "; color: var(--alarm); font-weight: 600; }
+.chk li.y::before { content: "✓ "; color: var(--ok); }
+@media (prefers-reduced-motion: reduce) { .banner.crit { animation: none; } .bar i { transition: none; } }
+
+.mini, .mtabs, .toast { display: none; }
+@media (max-width: 700px) {
+  #sim { padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)); }
+  .simhead { margin-bottom: 8px; }
+  .simhead .vig p { font-size: .85rem; }
+  .clock { font-size: 1.6rem; }
+  .ctrls .btn { padding: 6px 10px; }
+  .stick { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--bg); padding-block: 6px; }
+  .banner { margin-bottom: 6px; padding: 8px 12px; font-size: .9rem; }
+  .traj { margin-bottom: 6px; }
+  .mini { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .mini div { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; min-width: 0; }
+  .mini span { display: block; font-size: .65rem; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .mini b { font-family: var(--f-num); font-size: 1.3rem; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .mini b.al { color: var(--alarm); }
+  #sim[data-tab="mon"] .mini { display: none; }
+  #sim:not([data-tab="mon"]) [data-p="mon"], #sim:not([data-tab="act"]) [data-p="act"], #sim:not([data-tab="log"]) [data-p="log"] { display: none; }
+  .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .tile { padding: 6px 8px 4px; }
+  .tile .v { font-size: 1.7rem; }
+  #v-abp { font-size: 1.15rem !important; }
+  .ab { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ab button { min-height: 44px; }
+  .log { max-height: none; }
+  .mtabs { display: grid; grid-template-columns: repeat(3, 1fr); position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
+    background: var(--panel); border-top: 1px solid var(--line);
+    padding: 0 env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); }
+  .mtabs button { background: none; border: 0; padding: 14px 0; font-weight: 600; color: var(--muted); }
+  .mtabs button.on { color: var(--accent); box-shadow: inset 0 2px 0 var(--accent); }
+  .toast:not([hidden]) { display: block; position: fixed; left: 12px; right: 12px; bottom: calc(60px + env(safe-area-inset-bottom, 0px)); z-index: 11;
+    background: var(--panel2); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 6px;
+    padding: 10px 12px; font-size: .85rem; box-shadow: 0 6px 20px rgb(0 0 0 / .4); }
+  .toast.good { border-left-color: var(--ok); }
+  .toast.bad { border-left-color: var(--alarm); }
+}
+
+.term { background: none; border: 0; padding: 0; font: inherit; color: inherit; letter-spacing: inherit; text-transform: inherit;
+  text-decoration: underline dotted var(--accent); text-underline-offset: 3px; cursor: help; }
+.gpop { position: fixed; inset: 0; z-index: 30; background: rgb(0 0 0 / .55); display: flex; align-items: center; justify-content: center;
+  padding-block: 16px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.gcard { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; width: 100%; max-width: 460px; padding: 16px 18px;
+  box-shadow: 0 10px 30px rgb(0 0 0 / .5); max-height: 80vh; overflow-y: auto; }
+.gh { display: flex; justify-content: space-between; gap: 12px; align-items: start; }
+.gh b { font-family: var(--f-num); font-size: 1.35rem; font-weight: 600; color: var(--accent); line-height: 1.2; }
+#g-x { background: none; border: 0; color: var(--muted); font-size: 1.1rem; padding: 2px 8px; }
+#g-d { margin: 8px 0 0; line-height: 1.65; }
+.gnote { font-size: .75rem; color: var(--muted); margin: 10px 0 0; }
+.gl { margin: 8px 0 0; display: grid; gap: 10px; }
+.gl dt { font-weight: 600; }
+.gl dd { margin: 2px 0 0; color: var(--muted); max-width: 70ch; }
+@media (max-width: 700px) { .gpop { align-items: flex-end; padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)); } }
+</style>
+
+<div class="wrap">
+  <section id="pick">
+    <header class="top">
+      <div>
+        <div class="eyebrow">CRRT · 병상 알람 훈련</div>
+        <h1>CRRT 트러블슈팅 시뮬레이터</h1>
+        <p class="lede">알람을 하나 고르세요. 기계는 실시간으로 돌아가고, 원인을 찾을 때까지 환자나 filter 상태는 계속 나빠집니다. 평가 행동은 감점이 없고, 잘못된 처치는 점수와 시간을 잃습니다. 진단은 디브리핑에서 공개됩니다.</p>
+      </div>
+      <button class="btn primary" id="rand">무작위 증례</button>
+    </header>
+    <div class="cases" id="cases"></div>
+    <details class="ref">
+      <summary>circuit 압력 패턴 (참고)</summary>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>문제</th><th>P access</th><th>P filter</th><th>P return</th><th>TMP</th><th>Filter ΔP</th></tr></thead>
+          <tbody>
+            <tr><td>Access 문제 (자세, kink, catheter가 vessel wall에 붙음)</td><td class="n">↓↓ negative pressure 증가</td><td class="n">↓</td><td class="n">↓</td><td class="n">—</td><td class="n">—</td></tr>
+            <tr><td>Return 폐쇄 (kink, chamber 또는 return lumen clot)</td><td class="n">—</td><td class="n">↑</td><td class="n">↑↑</td><td class="n">—</td><td class="n">—</td></tr>
+            <tr><td>filter 응고</td><td class="n">—</td><td class="n">↑↑</td><td class="n">— / ↓</td><td class="n">↑</td><td class="n">↑↑</td></tr>
+            <tr><td>막 fouling, 높은 filtration fraction(FF)</td><td class="n">—</td><td class="n">↑</td><td class="n">—</td><td class="n">↑↑</td><td class="n">—</td></tr>
+            <tr><td>Return line 분리</td><td class="n">—</td><td class="n">↓</td><td class="n">↓↓ 0 근처</td><td class="n">—</td><td class="n">—</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">TMP = (P filter + P return) / 2 − P effluent. Filter ΔP = P filter − P return. 표의 수치는 Prismaflex 계열 기계의 전형적인 값임. 사용 중인 기기의 알람 한계치를 확인할 것.</p>
+    </details>
+    <details class="ref"><summary>용어 사전</summary><dl class="gl" id="glist"></dl></details>
+  </section>
+
+  <section id="sim" data-tab="mon" hidden>
+    <div class="simhead">
+      <div class="vig">
+        <div class="eyebrow" id="s-meta"></div>
+        <p id="s-vig" style="margin:4px 0 0"></p>
+      </div>
+      <div class="ctrls">
+        <div class="clock" id="clock">00:00</div>
+        <button class="btn" id="pause">일시정지</button>
+        <button class="btn" id="quit">종료</button>
+      </div>
+    </div>
+    <div class="stick">
+      <div class="banner" id="banner"></div>
+      <div class="traj"><span>환자·filter</span><div class="bar"><i id="traj"></i></div><span id="trajtxt"></span></div>
+      <div class="mini" id="mini"></div>
+    </div>
+    <div class="grid">
+      <div data-p="mon">
+        <div class="sect"><h3>CRRT 기계</h3><div class="tiles" id="t-circ"></div>
+          <div class="formula">TMP = (P filter + P return)/2 − P eff · Filter ΔP = P filter − P return</div>
+        </div>
+        <div class="sect"><h3>환자 모니터</h3><div class="tiles" id="t-pt"></div></div>
+      </div>
+      <div>
+        <div class="sect acts" id="acts" data-p="act"></div>
+        <div class="sect" data-p="log"><h3>이벤트 로그</h3><ul class="log" id="log"></ul></div>
+      </div>
+    </div>
+    <nav class="mtabs" id="mtabs"><button data-t="mon" class="on">모니터</button><button data-t="act">조치</button><button data-t="log">기록</button></nav>
+    <div class="toast" id="toast" hidden></div>
+  </section>
+
+  <section id="debrief" hidden>
+    <div class="deb">
+      <div>
+        <div class="eyebrow" id="d-meta"></div>
+        <div class="res" id="d-res"></div>
+        <h2 id="d-dx" style="font-size:1.3rem;margin-top:4px"></h2>
+      </div>
+      <div class="stats"><div><span class="eyebrow">시간</span><strong id="d-time"></strong></div><div><span class="eyebrow">점수</span><strong id="d-score"></strong></div></div>
+      <div class="sect"><h3>핵심 단계</h3><ul class="chk" id="d-keys"></ul></div>
+      <div class="sect" id="d-harm-w"><h3>해롭거나 불필요한 행동</h3><ul id="d-harm"></ul></div>
+      <div class="sect"><h3>교육 포인트</h3><ul id="d-teach"></ul></div>
+      <div class="ctrls"><button class="btn primary" id="retry">증례 다시 하기</button><button class="btn" id="back">전체 증례</button></div>
+    </div>
+  </section>
+</div>
+
+<div class="gpop" id="gpop" role="dialog" aria-modal="true" aria-labelledby="g-t" hidden>
+  <div class="gcard"><div class="gh"><b id="g-t"></b><button type="button" id="g-x" aria-label="닫기">✕</button></div>
+  <p id="g-d"></p><p class="gnote" id="g-n">설명을 보는 동안 시간이 멈춤.</p></div>
+</div>
+
+<script>
+const ACTIONS = [
+  ['inspect', 'circuit·catheter·환자 확인', '평가'],
+  ['review_rx', '처방·수분 balance 검토', '평가'],
+  ['labs', 'ACT·aPTT, 전해질, ABG', '평가'],
+  ['test_effluent', 'Effluent 혈액 dipstick', '평가'],
+  ['imaging', 'catheter ultrasound / X-ray', '평가'],
+  ['qb_up', 'blood flow +30 mL/min', '혈액 circuit', 1],
+  ['qb_down', 'blood flow −30 mL/min', '혈액 circuit', 1],
+  ['stop_pump', '혈액 pump 정지·clamp', '혈액 circuit'],
+  ['flush', 'catheter lumen aspiration·flush', '혈액 circuit'],
+  ['swap_lines', 'Access/return lumen 교차', '혈액 circuit'],
+  ['reconnect', '라인 재연결·고정', '혈액 circuit'],
+  ['deair', '기계 안내대로 air 제거', '혈액 circuit'],
+  ['reposition_pt', '환자 자세 교정 / 다리 펴기', '환자'],
+  ['fluid', '수액 250 mL bolus', '환자', 1],
+  ['warmer', 'warmer 켜기 / forced-air blanket', '환자'],
+  ['epi', 'Epinephrine 투여', '환자'],
+  ['futhan_up', 'Futhan 증량', 'anticoagulation·수액'],
+  ['futhan_down', 'Futhan 감량/중단', 'anticoagulation·수액'],
+  ['futhan_remix', 'Futhan 5% DW로 재조제', 'anticoagulation·수액'],
+  ['k_replace', 'K 4 수액 + 인 보충', 'anticoagulation·수액'],
+  ['uf_down', 'Net UF 감량', 'anticoagulation·수액', 1],
+  ['change_filter', 'filter set 교체', 'set·catheter'],
+  ['replace_catheter', 'catheter 교체', 'set·catheter'],
+].map(([id, label, group, rep]) => ({ id, label, group, rep: !!rep, dx: group === '평가' }));
+const ACT = Object.fromEntries(ACTIONS.map(a => [a.id, a]));
+
+const BASE = { qb: 150, pAcc: -90, pRet: 90, pFil: 170, pEff: 40, uf: 100, dose: 30, hr: 96, sys: 112, dia: 60, temp: 36.8,
+  iCa: 1.10, pfAct: 180, aptt: 54, k: 4.0, phos: 1.0, ph: 7.38, hco3: 23, lactate: 1.5 };
+const NAFA_BASE = { aptt: 38 }; // nafamostat is mostly regional: systemic aPTT near normal
+const KEYS = Object.keys(BASE);
+const r = Math.round;
+const GLOSS = {
+  qb: ['Qb (blood flow)', '혈액 pump가 환자에게서 뽑아 circuit로 돌리는 혈액 속도(mL/min). 보통 150–250 mL/min. 낮으면 clearance가 줄고 filter가 잘 막힌다.', ['Qb', 'blood flow']],
+  pAcc: ['P access', 'Catheter에서 pump까지, 혈액을 빨아들이는 쪽의 압력. 정상은 음압(약 −50 ~ −150 mmHg). 더 음압이 되면 혈액이 catheter로 잘 들어오지 못하는 것(자세, kink, vessel wall 접촉, clot, hypovolemia).', ['P access']],
+  pFil: ['P filter', 'Pump 뒤, filter 앞의 압력. Filter 자체와 그 뒤(return 쪽) 저항을 모두 반영한다. Filter가 막히거나 return 쪽이 막히면 오른다.', ['P filter']],
+  pRet: ['P return', 'Filter를 지난 혈액이 환자에게 돌아가는 return line의 압력. 정상 약 +50 ~ +150 mmHg. 높으면 return 쪽 막힘(kink, clot), 0 근처로 떨어지면 라인 분리를 의심한다.', ['P return']],
+  pEff: ['P effluent', 'Filter 막 바깥, 폐액(effluent) 쪽의 압력. 막을 통해 액을 많이 빼낼수록, 막이 막힐수록 낮아지고 음압이 될 수 있다.', ['P effluent', 'P eff']],
+  tmp: ['TMP (transmembrane pressure)', 'Filter 막 양쪽의 압력차. TMP = (P filter + P return)/2 − P effluent. 막에 단백·clot이 쌓이면(fouling) 같은 양을 빼내는 데 더 큰 압력이 필요해서 오른다. 계속 오르면 filter 교체 시점.', ['TMP', 'transmembrane pressure']],
+  dP: ['Filter ΔP (pressure drop)', 'Filter 입구와 출구의 압력차: P filter − P return. 혈액이 filter 섬유 속을 지나며 생기는 저항이다. 섬유 안에 clot이 차면 오른다. TMP와 함께 오르면 filter 응고.', ['Filter ΔP', 'pressure drop', 'ΔP']],
+  uf: ['Net UF', '환자 몸에서 시간당 순수하게 빼는 수분량(mL/h). 치환액·투석액으로 들어간 양을 빼고 남는 실제 제거량이다.', ['net UF', 'UF']],
+  access: ['Access line', '환자 catheter에서 혈액을 뽑아 기계로 보내는 라인(“동맥측”, 보통 빨간색). 음압이 걸리는 쪽이라 연결부가 풀리면 air가 빨려 들어온다.', ['access line']],
+  returnline: ['Return line', 'Filter를 거친 혈액을 환자에게 돌려보내는 라인(“정맥측”, 보통 파란색). Air detector와 deaeration chamber가 여기에 있다.', ['return line']],
+  lumen: ['Lumen', 'CRRT catheter 안의 두 개의 관. 하나는 access(혈액을 뽑음), 하나는 return(돌려보냄). 서로 바꾸면(lumen 교차) recirculation이 늘어난다.', ['lumen']],
+  effluent: ['Effluent', 'Filter에서 빠져나오는 폐액(여과액 + 사용한 투석액). 정상은 맑은 노란색. 분홍빛이면 blood leak을 의심한다.', ['effluent']],
+  chamber: ['Deaeration chamber', 'Return line에 있는 공기 제거용 챔버(bubble trap). 여기서 air를 걸러내고, clot이 잘 생기는 곳이기도 하다.', ['deaeration chamber']],
+  airdet: ['Air detector', 'Return line의 air를 감지하는 센서. 감지되면 pump를 멈추고 return clamp를 닫는다. 끄거나 무시하면 안 된다.', ['air detector']],
+  leak: ['Blood leak', 'Filter 막이 찢어져 혈액이 effluent 쪽으로 새는 것. 기계의 blood leak detector가 감지한다. Bubble, 높은 bilirubin 등으로 오경보도 난다.', ['blood leak']],
+  recirc: ['Recirculation', 'Return된 혈액이 몸을 돌기 전에 바로 access로 다시 빨려 들어오는 현상. 이미 걸러진 혈액을 또 거르는 셈이라 clearance가 떨어진다.', ['recirculation']],
+  ff: ['Filtration fraction (FF)', 'Filter를 지나는 혈장 중 여과되어 빠져나가는 비율. 25%를 넘으면 filter 안 혈액이 진해져 응고가 잘 된다. Pre-dilution으로 낮출 수 있다.', ['filtration fraction', 'FF']],
+  predil: ['Pre-dilution / post-dilution', '치환액을 filter 앞(pre)에 넣느냐 뒤(post)에 넣느냐. Pre-dilution은 혈액을 묽게 해 filter 수명을 늘리지만 clearance가 약간 준다.', ['pre-dilution', 'post-dilution']],
+  cvvhdf: ['CVVH / CVVHD / CVVHDF', 'CRRT 방식. CVVH는 여과(convection), CVVHD는 투석(diffusion), CVVHDF는 둘을 함께 쓴다.', ['CVVHDF', 'CVVHD', 'CVVH']],
+  dose: ['Dose (mL/kg/h)', 'CRRT 처방량: 시간당 effluent 양을 체중으로 나눈 값. 보통 20–25 mL/kg/h를 실제로 받도록 처방한다.', ['dose']],
+  clearance: ['Clearance', '혈액에서 노폐물·전해질이 제거되는 정도. Qb, dose, 치료 중단 시간에 좌우된다.', ['clearance']],
+  fouling: ['Fouling', 'Filter 막 표면에 단백질 등이 쌓여 막이 덜 통하게 되는 것. TMP 상승으로 나타난다.', ['fouling']],
+  futhan: ['Futhan (nafamostat mesilate)', 'Serine protease inhibitor 계열 항응고제. 반감기 약 8분으로 짧아 주로 circuit 안에서 작용한다. 5% DW에 희석(생리식염수에 녹이면 침전). 부작용: hyperkalemia, anaphylaxis, 출혈.', ['Futhan', 'nafamostat']],
+  act: ['ACT', 'Activated clotting time. 전혈이 굳는 데 걸리는 시간. Post-filter ACT는 filter 안 항응고 효과를 본다.', ['ACT']],
+  aptt: ['aPTT', 'Activated partial thromboplastin time. Heparin 효과나 환자 쪽 응고 상태를 본다.', ['aPTT']],
+  priming: ['Priming', '새 set을 생리식염수(필요 시 heparin 첨가)로 채워 공기를 빼고 준비하는 과정.', ['priming']],
+  chattering: ['Chattering', 'Access 쪽 음압이 심할 때 라인이 덜덜 떨리는 현상. 혈액 유입이 pump 속도를 못 따라간다는 신호.', ['chattering']],
+};
+
+const GEN = {
+  inspect: { msg: '라인·연결부 고정 양호, kink 없음, 육안상 clot·air 없음. warmer 38 °C로 작동 중. 환자 앙와위, 안정 상태.' },
+  review_rx: { msg: v => `CVVHDF dose ${r(v.dose)} mL/kg/h, net UF ${r(v.uf)} mL/h, 누적 balance −1.2 L. 처방대로 진행 중.` },
+  labs: { msg: (v, sc) => (sc.mode === 'Nafamostat'
+      ? `Post-filter ACT ${r(v.pfAct)} s, systemic aPTT ${r(v.aptt)} s, iCa ${v.iCa.toFixed(2)} mmol/L. `
+      : `aPTT ${r(v.aptt)} s, iCa ${v.iCa.toFixed(2)} mmol/L. `) +
+      `K ${v.k.toFixed(1)}, phosphate ${v.phos.toFixed(2)} mmol/L, pH ${v.ph.toFixed(2)}, HCO₃ ${r(v.hco3)}, lactate ${v.lactate.toFixed(1)}.` },
+  test_effluent: { msg: 'Effluent 맑은 노란색, dipstick 혈액 음성.' },
+  imaging: { msg: 'catheter tip 위치 양호, catheter 주위 clot 없음.' },
+  qb_up: { msg: 'blood flow +30 mL/min. 압력은 예상대로 변하나 문제는 그대로임.', off: { qb: 30, pAcc: -20, pRet: 15, pFil: 20 }, pen: 2 },
+  qb_down: { msg: 'blood flow −30 mL/min. Clearance 감소, 응고 위험 증가. 문제는 그대로임.', off: { qb: -30, pAcc: 20, pRet: -15, pFil: -20 }, pen: 2 },
+  stop_pump: { msg: '이유 없이 pump 정지. 10분간 정체되어 filter 응고 시작.', sev: .15, pen: 10 },
+  flush: { msg: '양쪽 lumen 모두 aspiration·flush 잘 됨.', pen: 1 },
+  swap_lines: { msg: '적응증 없이 lumen 교차: recirculation 10–20% 증가, clearance 감소.', pen: 4 },
+  reconnect: { msg: '연결부는 이미 모두 고정되어 있음.', pen: 1 },
+  deair: { msg: 'circuit 내 air 없음.', pen: 2 },
+  reposition_pt: { msg: '환자 자세 변경. 변화 없음.', pen: 1 },
+  fluid: { msg: '250 mL 투여. 변화 없고 수분 과부하만 늘어남.', pen: 3 },
+  warmer: { msg: 'warmer는 이미 켜져 있었음. 39 °C로 올림.', off: { temp: .2 }, pen: 1 },
+  epi: { msg: '적응증 없이 epinephrine 투여: 빈맥·부정맥 위험.', off: { hr: 20, sys: 15 }, pen: 8 },
+  futhan_up: sc => sc.mode === 'Nafamostat' ? { msg: '적응증 없이 Futhan 증량: 출혈·hyperkalemia 위험.', sev: .05, pen: 5 } : { msg: '이 환자는 Futhan을 쓰고 있지 않음.', pen: 3 },
+  futhan_down: sc => sc.mode === 'Nafamostat' ? { msg: '적응증 없이 Futhan 감량: filter가 더 빨리 응고됨.', sev: .05, pen: 5 } : { msg: '이 환자는 Futhan을 쓰고 있지 않음.', pen: 3 },
+  futhan_remix: sc => sc.mode === 'Nafamostat' ? { msg: 'Futhan은 이미 5% DW에 올바르게 조제되어 있음.', pen: 2 } : { msg: '이 환자는 Futhan을 쓰고 있지 않음.', pen: 3 },
+  k_replace: { msg: 'K·phosphate 이미 정상이었음: hyperkalemia 위험.', off: { k: .5 }, pen: 4 },
+  uf_down: { msg: 'Net UF 감량. 수분 과부하가 더 오래 지속됨. 문제는 그대로임.', off: { uf: -50 }, pen: 2 },
+  change_filter: { msg: '불필요한 set 교체: 혈액 ~150 mL 손실, 치료 30분 중단.', sev: .05, pen: 8 },
+  replace_catheter: { msg: '불필요한 catheter 교체: 출혈·감염 위험.', sev: .05, pen: 8 },
+};
+
+const CASES = [
+  { id: 'access', mode: 'Nafamostat', title: '환자 자세로 인한 access 실패 (femoral catheter kink)',
+    vig: '68세 남자, septic shock + AKI. 우측 femoral 13 Fr catheter로 CVVHDF, Futhan 20 mg/h, 2일째. 방금 식사를 위해 45°로 앉힘.',
+    alarm: 'Access 압력 극도로 negative pressure, 혈액 pump가 반복해서 멈춤',
+    a: { pAcc: -105, pFil: 172, pRet: 92 },
+    b: { pAcc: -310, qb: 90, pFil: 130, pRet: 65, pEff: 10, hr: 108 },
+    sev0: .4, decay: .005, jit: { pAcc: 35, qb: 20 }, keys: ['inspect', 'reposition_pt'],
+    act: {
+      inspect: { msg: '우측 hip 45° 굴곡, groin 주름에서 catheter kink. Access line이 떨림(“chattering”). 라인 내 clot 없음.' },
+      reposition_pt: { msg: '침상 머리 30°로 낮추고 우측 다리 펴서 지지함. Access 압력 −100 mmHg, pump 계속 작동.', sev: -.6 },
+      imaging: { msg: 'ultrasound: tip은 IVC에 있고 clot 없음. hip 굴곡 시 groin에서 catheter kink.' },
+      qb_down: { msg: 'blood flow 150 → 120: 알람은 줄지만 clearance 감소, 느린 blood flow로 응고 위험 증가. 임시 조치일 뿐임.', sev: -.08, off: { qb: -30, pAcc: 25 } },
+      qb_up: { msg: 'Access 압력 −300 mmHg 미만. vessel wall이 catheter 구멍에 빨려 붙어 pump가 반복해서 멈춤.', sev: .2, pen: 8, off: { qb: 30 } },
+      flush: { msg: '양쪽 lumen 모두 flush 잘 됨. 저항은 clot 때문이 아님.', sev: -.03 },
+      swap_lines: { msg: 'Lumen 교차: access 압력은 좋아지나 recirculation ~20%로 증가. 자세 교정·flush가 실패할 때만 사용.', sev: -.1, pen: 2 },
+    },
+    teach: ['Access 압력이 심하게 negative pressure이면 혈액이 catheter로 들어오지 못하는 것이다. 원인은 환자 자세, kink, catheter의 vessel wall 접촉, clot, hypovolemia이다.',
+      'Femoral catheter는 hip 굴곡 시 잘 막힌다. 침상 머리는 30–40° 이하로, 다리는 펴서 유지하거나 우측 IJ를 선택한다.',
+      'blood flow를 낮추기 전에 원인부터 교정한다. Qb를 낮추면 dose가 줄고 응고가 잘 생긴다.',
+      'Lumen 교차는 효과가 있지만 recirculation이 늘어난다. 계속 문제를 일으키는 catheter는 교체한다.'] },
+
+  { id: 'return', mode: 'Heparin', title: 'Return lumen 폐쇄 (catheter clot)',
+    vig: '73세 여자, cardiorenal syndrome. 우측 IJ 12 Fr catheter로 CVVH, systemic heparin, 3일째. 최근 1시간 동안 return 압력 알람 2회.',
+    alarm: 'Return 압력 높음',
+    a: { pRet: 100, pFil: 185 },
+    b: { pRet: 330, pFil: 400, pEff: 70, qb: 110 },
+    sev0: .4, decay: .005, keys: ['inspect', 'flush'],
+    act: {
+      inspect: { msg: 'Return line kink 없음, deaeration chamber 깨끗함. catheter return lumen aspiration이 뻑뻑함.' },
+      flush: { msg: 'Return lumen aspiration: 작은 clot이 나온 뒤 saline 10 mL로 원활히 flush됨. Return 압력 95 mmHg.', sev: -.6 },
+      qb_up: { msg: 'Return 압력 350 mmHg 초과, 기계가 pump를 멈춤.', sev: .15, pen: 8, off: { qb: 30 } },
+      qb_down: { msg: 'Clearance를 희생해 return 압력이 약간 내려감. 폐쇄는 그대로임.', sev: -.05, off: { qb: -30, pRet: -20, pFil: -20 } },
+      swap_lines: { msg: 'Lumen 교차: return이 개통된 lumen으로 감. 효과는 있으나 recirculation 증가. aspiration·flush를 먼저 시도할 것.', sev: -.1, pen: 2 },
+      change_filter: { msg: 'Filter ΔP는 정상이었고 P filter·P return 둘 다 높았음. 폐쇄는 filter 이후에 있음.', sev: .05, pen: 8 },
+      replace_catheter: { msg: 'aspiration·flush를 먼저 시도할 것. catheter 교체는 감염·출혈 위험을 늘림.', pen: 5 },
+      imaging: { msg: 'ultrasound: tip은 cavo-atrial junction, catheter 주위 큰 clot 없음.' },
+    },
+    teach: ['Return 압력이 높으면 filter 이후에 저항이 있는 것이다. Return line kink, deaeration chamber나 return lumen의 clot, catheter의 vessel wall 접촉을 의심한다.',
+      'P filter와 P return이 함께 높고 filter ΔP가 정상이면 문제는 filter가 아니라 하류에 있다.',
+      '라인을 확인하고 return lumen을 aspiration·flush한다. 실패하면 lumen을 교차하거나 catheter를 교체한다.',
+      'blood flow를 올리면 return 압력은 더 올라간다.'] },
+
+  { id: 'clot', mode: 'Nafamostat', title: 'Futhan 용량 부족으로 인한 filter 응고',
+    vig: '52세 남자, rhabdomyolysis + AKI. CVVHDF, filter 30시간째. 밤사이 기관 흡인 시 출혈이 있어 Futhan을 20 → 10 mg/h로 감량함.',
+    alarm: 'TMP·filter ΔP 상승, filter 섬유가 검게 변함',
+    a: { pFil: 185, pRet: 95, pEff: 40, pfAct: 138 },
+    b: { pFil: 340, pRet: 105, pEff: -60, pfAct: 130, hr: 104 },
+    sev0: .35, decay: .005, keys: ['labs', 'futhan_up', 'change_filter'],
+    act: {
+      labs: { msg: v => `Post-filter ACT ${r(v.pfAct)} s (기관 목표 예: 150–200 s): filter 내 anticoagulation 부족. Systemic aPTT ${r(v.aptt)} s, PLT 132k, Hb 9.1.` },
+      inspect: { msg: 'Filter 섬유에 검은 줄무늬, return deaeration chamber에 fibrin 가닥. Futhan syringe는 10 mg/h로 정상 주입 중.' },
+      futhan_up: { msg: 'Futhan 20 mg/h로 복귀(출혈 멈춘 것 확인). Post-filter ACT는 목표로 오르겠지만 이미 생긴 filter 내 clot은 남음.', sev: -.15, off: { pfAct: 45 } },
+      change_filter: { msg: '완전히 응고되기 전에 혈액 반환 후 새 set priming·시작. TMP 90, filter ΔP 78.', sev: -.45 },
+      qb_down: { msg: 'Blood flow가 느려져 접촉 시간이 길어짐. 응고가 더 빨라짐.', sev: .05, pen: 4, off: { qb: -30 } },
+      futhan_down: { msg: 'Futhan을 더 줄임: filter 완전 응고. Set 내 혈액 ~150 mL 손실.', sev: .25, pen: 10 },
+    },
+    teach: ['TMP 상승은 막 fouling, filter ΔP (P filter − P return) 상승은 섬유 내 clot을 뜻한다. 둘이 함께 오르면 filter가 응고되고 있는 것이다.',
+      'Futhan(nafamostat)은 반감기가 ~8분으로 짧고 상당 부분 circuit 안에서 작용한다. Post-filter ACT로 filter 내 효과를, systemic aPTT로 환자 쪽 영향을 본다. 목표치는 기관 프로토콜을 따른다.',
+      '출혈 때문에 감량했다면 출혈이 멈춘 뒤 원래 용량으로 되돌리는 시점을 정해 둔다.',
+      'Filter가 완전히 굳기 전에 혈액을 반환하고(~150 mL 절약), set을 교체한 뒤 원인을 교정한다. Filtration fraction < 25%, Qb ≥ 150, access 알람으로 인한 정지 최소화도 함께 확인한다.'] },
+
+  { id: 'anaphylaxis', mode: 'Nafamostat', title: 'Nafamostat(Futhan) anaphylaxis',
+    vig: '63세 여자, 조영제 신증 + 패혈증. 오늘 처음 CRRT 시작, Futhan 20 mg/h 주입 시작 10분 경과. 과거 투석 중 “약물 반응” 기록이 있다고 보호자가 말함.',
+    alarm: '혈압 급락, 전신 두드러기, 기도압 상승',
+    a: { sys: 82, dia: 44, hr: 128 },
+    b: { sys: 50, dia: 28, hr: 150, lactate: 5 },
+    sev0: .4, decay: .015, keys: ['futhan_down', 'epi'],
+    act: {
+      inspect: { msg: '전신 두드러기, 입술·눈꺼풀 부종, 천명음. Circuit는 정상 작동 중, air·leak 없음. Futhan 시작 직후 발생.' },
+      futhan_down: { msg: 'Futhan 즉시 중단, 라인 분리. 남은 CRRT는 no anticoagulation으로 진행.', sev: -.2 },
+      epi: { msg: 'Epinephrine 0.5 mg IM, 반응 부족해 infusion 시작. 혈압 회복, 두드러기 가라앉는 중.', sev: -.45, off: { sys: 30, dia: 18, hr: -10 } },
+      fluid: { msg: '수액 bolus: 혈압 약간 오름. 원인 약물과 epinephrine이 먼저임.', sev: -.08 },
+      stop_pump: { msg: 'CRRT 정지는 원인 약물 중단이 아님. Futhan이 계속 주입되고 있다면 의미 없음.', sev: .03, pen: 4 },
+      labs: { msg: 'Tryptase 채혈함(결과 대기). K 4.6, iCa 1.08, lactate 3.9.' },
+    },
+    teach: ['Nafamostat은 드물지만 anaphylaxis를 일으킨다. 재노출 환자에서 더 흔하고, 투여 시작 직후에 생긴다.',
+      'CRRT 중 갑작스런 저혈압 + 피부·호흡기 증상이면 투여 중인 약부터 의심하고 즉시 중단한다.',
+      'Epinephrine 0.5 mg IM이 1차 치료다. 반복하거나 infusion으로 이어가고, 수액·기도 관리를 함께 한다.',
+      '알레르기로 기록하고 이후 anticoagulation은 heparin 또는 no anticoagulation으로 한다. Nafamostat의 다른 부작용: hyperkalemia, 출혈, 드물게 agranulocytosis.'] },
+
+  { id: 'precip', mode: 'Nafamostat', title: 'Futhan 희석액 오류 (생리식염수 → 침전)',
+    vig: '66세 남자, 복부 수술 후 AKI. CVVHDF + Futhan, 1일째. 1시간 전 새로 온 간호사가 Futhan syringe를 새로 조제해 교체함.',
+    alarm: 'TMP 급상승, access line Futhan 주입부에 흰 혼탁',
+    a: { pFil: 200, pRet: 95, pEff: 30 },
+    b: { pFil: 350, pRet: 100, pEff: -60, hr: 102 },
+    sev0: .35, decay: .006, keys: ['inspect', 'futhan_remix', 'change_filter'],
+    act: {
+      inspect: { msg: 'Futhan syringe 내용물이 뿌옇고, access line 주입부에 흰 침전. Label: “Futhan 50 mg + N/S 50 mL”.' },
+      futhan_remix: { msg: 'Futhan 50 mg을 5% DW 50 mL에 다시 조제, 주입 라인 교체. 혼탁 없음.', sev: -.2 },
+      change_filter: { msg: '혈액 반환 후 새 set priming·시작. TMP 88, filter ΔP 76.', sev: -.4 },
+      labs: { msg: v => `Post-filter ACT ${r(v.pfAct)} s, systemic aPTT ${r(v.aptt)} s. 침전된 약은 효과가 떨어짐.` },
+      futhan_up: { msg: '같은 N/S 희석액으로 증량: 침전만 늘어남.', sev: .1, pen: 6 },
+    },
+    teach: ['Futhan(nafamostat)은 5% DW로 녹인다. 생리식염수나 전해질 수액에 직접 녹이면 흰 침전이 생긴다.',
+      '침전은 약효를 떨어뜨리고 filter를 막는다. 주입부 혼탁·TMP 급상승이 단서다.',
+      'Syringe를 바르게 다시 조제하고 라인을 바꾼 뒤, 이미 막힌 filter는 교체한다.',
+      '조제 방법을 syringe label과 간호 기록에 명시하고, 새 인력 교육에 넣는다.'] },
+
+  { id: 'cold', mode: 'Heparin', title: 'hypothermia (warmer 꺼짐)',
+    vig: '80세 여자, 48 kg, urosepsis + AKI. CVVHDF 35 mL/kg/h, 2일째. 3시간 전 filter set 교체함.',
+    alarm: '체온 35.0 °C, 오한',
+    a: { temp: 35.2, hr: 104 },
+    b: { temp: 33.8, hr: 120, lactate: 3 },
+    sev0: .35, decay: .004, keys: ['inspect', 'warmer'],
+    act: {
+      inspect: { msg: 'set 교체 후 warmer sleeve를 return line에 다시 장착하지 않음. warmer 화면 꺼져 있음.' },
+      warmer: { msg: 'warmer 38 °C로 재장착, forced-air blanket 적용. 체온 ~0.5 °C/h 상승 중.', sev: -.6, off: { temp: 1.5 } },
+      review_rx: { msg: 'CVVHDF 35 mL/kg/h (실온 수액 약 1.7 L/h), net UF 50 mL/h.' },
+      labs: { msg: 'iCa 1.12, K 4.1, pH 7.36, lactate 2.1. aPTT 61 s (hypothermia로 응고 시간 연장).' },
+    },
+    teach: ['CRRT는 열을 빼앗는다. 고용량 처방에서 가온하지 않으면 심부체온이 1–2 °C 떨어질 수 있다.',
+      'set을 교체할 때마다 warmer를 확인한다. 고령·저체중 환자는 forced-air blanket를 쓴다.',
+      'hypothermia는 발열을 가리고, coagulopathy를 악화시키며, 오한으로 산소 요구량을 높인다.',
+      '감염 판단 시 고려한다: CRRT 중 정상 체온이라고 sepsis를 배제할 수 없다.'] },
+
+  { id: 'air', mode: 'Heparin', title: '혈액 circuit 내 air (access 연결부 풀림)',
+    vig: '61세 남자, CVVHDF 4일째. 방금 access line sample port에서 채혈함.',
+    alarm: 'Return line air 감지, 혈액 pump 정지',
+    a: { qb: 0, pAcc: -5, pRet: 8, pFil: 25, pEff: 5 },
+    b: { pFil: 30, hr: 100 },
+    sev0: .3, decay: .008, keys: ['inspect', 'deair'],
+    act: {
+      inspect: { msg: 'Access line sample port 마개 풀려 있음. Access line에 작은 bubble, return deaeration chamber에 air층. 기계가 return clamp를 닫은 상태.' },
+      deair: { needs: 'inspect', msg: 'Port 마개 조임. 안내대로 deaeration chamber로 air 제거, 환자 쪽까지 라인 확인. pump 150 mL/min으로 재시작.', sev: -.6, off: { qb: 150, pAcc: -85, pRet: 82, pFil: 145, pEff: 35 },
+        fail: { msg: 'air가 계속 다시 들어옴: 유입 부위가 아직 열려 있음. 먼저 찾아서 막을 것.', sev: .1, pen: 6 } },
+      stop_pump: { msg: '기계가 이미 pump를 멈추고 return line을 clamp함.' },
+      reconnect: { msg: '연결부는 조였으나 이미 circuit에 들어간 air는 따로 제거해야 함.', sev: -.05 },
+    },
+    teach: ['air는 negative pressure 쪽으로 들어온다: access line, sample port, 풀린 연결부, access catheter 마개.',
+      '기계는 pump를 멈추고 return line을 clamp한다. 알람을 “해제”하려고 air detector를 무시하거나 clamp를 열면 안 된다.',
+      '유입 부위를 막은 뒤 안내에 따라 deaeration chamber로 air를 제거하고, 환자 쪽까지 라인을 확인한다.',
+      'air가 환자에게 들어갔다면: 좌측와위 head-down 자세, 100% O₂, 도움 요청.'] },
+
+  { id: 'leak', mode: 'Nafamostat', title: '실제 blood leak (막 파열)',
+    vig: '57세 남자, CVVHDF + Futhan 2일째. 밤사이 수 시간 동안 TMP가 높게 유지됨.',
+    alarm: 'Effluent에서 blood leak 감지',
+    a: { hr: 100 },
+    b: { hr: 118, sys: 96, dia: 52 },
+    sev0: .35, decay: .006, keys: ['test_effluent', 'change_filter'],
+    act: {
+      test_effluent: { msg: 'Effluent 분홍빛, dipstick 혈액 강양성. 실제 막 파열임.' },
+      inspect: { msg: 'Effluent line이 희미하게 분홍빛. Detector에 bubble 없음, detector 창 깨끗함.' },
+      stop_pump: { msg: 'Leak 확인하는 동안 혈액 pump 정지. 적절한 첫 조치.', sev: -.05 },
+      change_filter: { msg: '혈액은 반환하지 않음(파열 부위로 오염되었을 수 있음). set 폐기 후 새 set priming. Effluent 맑아짐.', sev: -.6 },
+    },
+    teach: ['Blood leak 알람은 확인부터 한다: effluent를 눈으로 보고 dipstick으로 혈액을 확인한다.',
+      '실제 leak이면 정지하고, 혈액은 반환하지 않으며(dialysate가 섞였을 수 있음), set을 교체한다.',
+      '오경보 원인: detector의 bubble, 더러운 detector 창, 매우 높은 bilirubin이나 myoglobin, hemolysis된 effluent.',
+      '수 시간 지속된 높은 TMP는 막에 부담을 준다. TMP 알람에는 일찍 대응한다.'] },
+
+  { id: 'hypok', mode: 'Nafamostat', title: 'K 0 수액으로 인한 hypokalemia·hypophosphatemia',
+    vig: '45세 남자, 심장 수술 후 AKI. 3일 전 K 7.1로 K-free·phosphate-free 수액으로 CVVHDF 시작. 아직 같은 bag 사용 중.',
+    alarm: 'PVC 연발, ventilator 이탈 실패',
+    a: { k: 3.1, phos: .45, hr: 108 },
+    b: { k: 2.4, phos: .25, hr: 128, sys: 92, dia: 50 },
+    sev0: .35, decay: .005, keys: ['labs', 'k_replace'],
+    act: {
+      labs: { msg: v => `K ${v.k.toFixed(1)} mmol/L, phosphate ${v.phos.toFixed(2)} mmol/L, Mg 0.62 mmol/L, iCa 1.08, pH 7.44.` },
+      review_rx: { msg: 'Replacement·dialysate: 1일째부터 K 0 mmol/L, phosphate 없음. 이후 전해질 검토 기록 없음.' },
+      k_replace: { msg: 'K 4 mmol/L + phosphate 함유 수액으로 변경, IV K·phosphate·Mg 보충. PVC 가라앉음.', sev: -.6, off: { k: 1.0, phos: .55 } },
+      uf_down: { msg: '수분 제거는 부정맥의 원인이 아님.', pen: 2 },
+    },
+    teach: ['K-free 수액은 hyperkalemia 초기 몇 시간에만 쓴다. K가 ~5 아래로 내려가면 K 4로 바꾼다.',
+      'CRRT는 phosphate를 꾸준히 제거한다. hypophosphatemia는 호흡근 약화와 weaning 실패를 일으킨다.',
+      'K, phosphate, Mg는 최소 하루 1회 확인하고, 장기간 돌릴 때는 phosphate 함유 수액을 쓴다.',
+      'CRRT 중 부정맥이면 K, Mg, iCa부터 생각한다.'] },
+
+  { id: 'disc', mode: 'Heparin', title: 'Return line 분리 (출혈)',
+    vig: '70세 남자, 좌측 femoral catheter로 CVVHDF, 1일째. Delirium으로 라인을 잡아당김.',
+    alarm: 'Return 압력 낮음, 시트에 혈액',
+    a: { pRet: 12, pFil: 95, sys: 86, dia: 48, hr: 122 },
+    b: { pRet: 4, pFil: 80, sys: 52, dia: 30, hr: 148, lactate: 5 },
+    sev0: .35, decay: .02, keys: ['stop_pump', 'reconnect'],
+    act: {
+      inspect: { msg: 'catheter hub에서 return line 분리, 시트 아래 혈액 고임. catheter 자체는 제자리에 있음.' },
+      stop_pump: { msg: '혈액 pump 정지, 라인과 catheter limb clamp. 출혈 멈춤, 추정 손실 ~400 mL.', sev: -.3, off: { qb: -150, pAcc: 85, pFil: -70 } },
+      reconnect: { needs: 'stop_pump', msg: 'Hub 소독 후 새 멸균 Luer-lock 연결, 테이프 고정하고 보이게 둠. air 확인 후 재시작. RBC 1 unit 투여 중.', sev: -.5, off: { qb: 150, pAcc: -85, pFil: 145, pRet: 78, sys: 30, dia: 16 },
+        fail: { msg: 'pump가 돌아가는 상태로 재연결하면 혈액이 뿜어져 손실이 더 커짐. 먼저 정지·clamp할 것.', sev: .1, pen: 8 } },
+      fluid: { msg: '250 mL bolus: 혈압 일시 상승.', sev: -.06 },
+      qb_down: { msg: 'pump 속도를 줄여도 혈액은 계속 침대로 빠져나감. pump를 멈출 것.', sev: .05, pen: 6 },
+    },
+    teach: ['Return 압력 저하 알람은 분리를 뜻할 수 있다. 압력이 하한치 위에 머물면 기계가 감지하지 못할 수도 있다.',
+      '먼저 pump를 멈추고 clamp한 뒤, 멸균적으로 재연결하고 소생술을 시행한다.',
+      '예방: Luer-lock 연결, 라인은 항상 보이게(시트 아래 금지), 단단한 테이프 고정, delirium 환자는 진정 또는 손 억제 장갑.',
+      '초조한 환자의 femoral catheter는 더 자주 관찰해야 한다.'] },
+];
+
+const TILES_C = [
+  ['qb', 'blood flow(Qb)', 'mL/min', 0, '--c-qb', v => v.qb < 100],
+  ['pAcc', 'P access', 'mmHg', 0, '--c-acc', v => v.pAcc < -200],
+  ['pFil', 'P filter', 'mmHg', 0, '--c-fil', v => v.pFil > 300],
+  ['pRet', 'P return', 'mmHg', 0, '--c-ret', v => v.pRet > 200 || v.pRet < 20],
+  ['pEff', 'P effluent', 'mmHg', 0, '--c-eff', v => false],
+  ['tmp', 'TMP', 'mmHg', 0, '--c-tmp', v => v.tmp > 200],
+  ['dP', 'Filter ΔP', 'mmHg', 0, '--c-tmp', v => v.dP > 150],
+  ['uf', 'net UF', 'mL/h', 0, '--c-uf', v => false],
+];
+const TILES_P = [
+  ['hr', 'HR', 'bpm', 0, '--c-hr', v => v.hr > 130 || v.hr < 50],
+  ['abp', 'ABP', 'mmHg', 0, '--c-abp', v => v.map < 65],
+  ['temp', '체온', '°C', 1, '--c-temp', v => v.temp < 35.5],
+];
+
+const $ = id => document.getElementById(id);
+let sc, sev, off, done, t, pen, over, resolved, paused, timer, hist, harms;
+
+function vals(noise) {
+  const base = sc.mode === 'Nafamostat' ? { ...BASE, ...NAFA_BASE } : BASE, v = {};
+  for (const k of KEYS) { const a = sc.a[k] ?? base[k], b = sc.b[k] ?? a; v[k] = a + (b - a) * sev + (off[k] || 0); }
+  if (noise) {
+    for (const k in sc.jit || {}) v[k] += (Math.random() * 2 - 1) * sc.jit[k] * sev;
+    for (const k of ['pAcc', 'pRet', 'pFil', 'pEff']) v[k] += (Math.random() - .5) * 3;
+    v.hr += (Math.random() - .5) * 2;
+  }
+  v.qb = Math.max(0, v.qb);
+  v.tmp = (v.pFil + v.pRet) / 2 - v.pEff; v.dP = v.pFil - v.pRet; v.map = v.dia + (v.sys - v.dia) / 3;
+  return v;
+}
+
+function mmss(s) { return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); }
+
+function buildTiles(el, list) {
+  el.innerHTML = list.map(([k, lb, u, , c]) =>
+    `<div class="tile" id="tile-${k}"><div class="lb">${GLOSS[k] ? `<button type="button" class="term" data-g="${k}">${lb}</button>` : `<span>${lb}</span>`}<span>${u}</span></div><div class="v" style="color:var(${c})" id="v-${k}">--</div><canvas id="cv-${k}"></canvas></div>`).join('');
+}
+
+function spark(k, color) {
+  const cv = $('cv-' + k), h = hist[k]; if (!cv || h.length < 2) return;
+  const w = cv.clientWidth, ht = cv.clientHeight, dpr = devicePixelRatio || 1;
+  if (cv.width !== w * dpr) { cv.width = w * dpr; cv.height = ht * dpr; }
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, ht);
+  let lo = Math.min(...h), hi = Math.max(...h); if (hi - lo < 1e-6) { hi += 1; lo -= 1; }
+  g.strokeStyle = color; g.lineWidth = 1.5; g.beginPath();
+  h.forEach((y, i) => { const x = i / 89 * w, yy = ht - 2 - (y - lo) / (hi - lo) * (ht - 4); i ? g.lineTo(x, yy) : g.moveTo(x, yy); });
+  g.stroke();
+}
+
+function render() {
+  const v = vals(true), cs = getComputedStyle(document.documentElement);
+  for (const [k, , , d, c, al] of [...TILES_C, ...TILES_P]) {
+    const el = $('v-' + k);
+    if (k === 'abp') el.textContent = `${r(v.sys)}/${r(v.dia)} (${r(v.map)})`;
+    else el.textContent = v[k].toFixed(d);
+    $('tile-' + k).classList.toggle('al', al(v));
+    const hv = k === 'abp' ? v.map : v[k];
+    (hist[k] ||= []).push(hv); if (hist[k].length > 90) hist[k].shift();
+    spark(k, cs.getPropertyValue(c).trim());
+  }
+  $('v-abp').style.fontSize = '1.7rem';
+  $('mini').innerHTML = [['qb', 'Qb'], ['pAcc', 'P access'], ['tmp', 'TMP'], ['abp', 'MAP']].map(([k, lb]) =>
+    `<div><span>${lb}</span><b class="${$('tile-' + k).classList.contains('al') ? 'al' : ''}">${k === 'abp' ? r(v.map) : $('v-' + k).textContent}</b></div>`).join('');
+  $('clock').textContent = mmss(t);
+  const p = 1 - sev, bar = $('traj');
+  bar.style.width = (p * 100).toFixed(0) + '%';
+  bar.style.background = p > .6 ? 'var(--ok)' : p > .3 ? 'var(--warn)' : 'var(--alarm)';
+  $('trajtxt').textContent = resolved ? '회복 중' : p > .6 ? '보상 중' : p > .3 ? '악화 중' : '위급';
+  const bn = $('banner');
+  bn.className = 'banner' + (resolved ? ' ok' : sev > .7 ? ' crit' : '');
+  bn.textContent = resolved ? '문제 해결됨. 치료 진행 중…' : '⚠ ' + sc.alarm;
+}
+
+function log(text, cls) {
+  const li = document.createElement('li'); li.className = cls || '';
+  li.innerHTML = `<b>${mmss(t)}</b>`; const sp = document.createElement('span'); linkify(sp, text); li.append(sp);
+  $('log').prepend(li);
+  toast(text, cls);
+}
+
+function act(id) {
+  if (over) return;
+  const A = ACT[id];
+  if (!A.dx && !A.rep && done.has(id)) { log(`${A.label}: 이미 시행함.`); return; }
+  // repeatable actions only get the case-specific effect once
+  let res = (A.rep && done.has(id) ? null : sc.act[id]) || GEN[id], ok = true;
+  if (typeof res === 'function') res = res(sc);
+  if (res.needs && !done.has(res.needs)) { res = res.fail; ok = false; }
+  const msg = typeof res.msg === 'function' ? res.msg(vals(false), sc) : res.msg;
+  if (A.dx && done.has(id)) { log(`${A.label} (반복): ${msg}`, 'dx'); return; }
+  const ds = res.sev || 0, p = res.pen || 0;
+  sev = Math.max(0, Math.min(1, sev + ds)); pen += p;
+  for (const k in res.off || {}) off[k] = (off[k] || 0) + res.off[k];
+  if (p >= 5) harms.push(`${A.label}: ${msg}`);
+  if (ok) done.add(id);
+  log(`${A.label} → ${msg}`, A.dx ? 'dx' : ds < 0 ? 'good' : (p >= 5 || ds > 0) ? 'bad' : '');
+  document.querySelector(`[data-a="${id}"]`).classList.toggle('used', done.has(id));
+  if (!resolved && sc.keys.every(k => done.has(k))) { resolved = true; log('핵심 단계 모두 완료. 치료 정상 궤도로 복귀함.', 'good'); }
+  if (sev >= 1) end(false);
+  render();
+}
+
+function tick() {
+  if (paused || over) return;
+  t++;
+  if (resolved) { sev = Math.max(0, sev - .05); if (sev <= 0) return end(true); }
+  else { sev += sc.decay; if (sev >= 1) { sev = 1; render(); return end(false); } }
+  render();
+}
+
+const MODE = { Nafamostat: 'Futhan', Heparin: 'Heparin' };
+
+function start(c) {
+  sc = c; sev = c.sev0; off = {}; done = new Set(); t = 0; pen = 0; over = false; resolved = false; paused = false; hist = {}; harms = [];
+  $('pick').hidden = true; $('debrief').hidden = true; $('sim').hidden = false;
+  $('s-meta').textContent = `증례 ${String(CASES.indexOf(c) + 1).padStart(2, '0')} · CRRT · ${MODE[c.mode]}`;
+  linkify($('s-vig'), c.vig);
+  buildTiles($('t-circ'), TILES_C); buildTiles($('t-pt'), TILES_P);
+  const groups = [...new Set(ACTIONS.map(a => a.group))];
+  $('acts').innerHTML = groups.map(g => `<h4>${g}</h4><div class="ab">${ACTIONS.filter(a => a.group === g).map(a =>
+    `<button class="${a.dx ? 'dx' : ''}" data-a="${a.id}">${a.label}</button>`).join('')}</div>`).join('');
+  $('log').innerHTML = ''; log(`알람: ${c.alarm}.`, 'bad');
+  $('pause').textContent = '일시정지';
+  clearInterval(timer); timer = setInterval(tick, 1000);
+  tab('mon'); render();
+}
+
+function end(win) {
+  over = true; clearInterval(timer); $('toast').hidden = true;
+  document.querySelectorAll('#acts button').forEach(b => b.disabled = true);
+  const score = win ? Math.max(0, 100 - pen - Math.floor(t / 15)) : 0;
+  setTimeout(() => {
+    $('sim').hidden = true; $('debrief').hidden = false;
+    $('d-meta').textContent = $('s-meta').textContent;
+    $('d-res').textContent = win ? '해결' : '시간 내 조절 실패';
+    $('d-res').className = 'res ' + (win ? 'win' : 'lose');
+    $('d-dx').textContent = '진단: ' + sc.title;
+    $('d-time').textContent = mmss(t); $('d-score').textContent = win ? score : '—';
+    $('d-keys').innerHTML = sc.keys.map(k => `<li class="${done.has(k) ? 'y' : ''}">${ACT[k].label}</li>`).join('');
+    $('d-harm-w').hidden = !harms.length;
+    $('d-harm').replaceChildren(...harms.map(h => Object.assign(document.createElement('li'), { textContent: h })));
+    $('d-teach').replaceChildren(...sc.teach.map(h => { const li = document.createElement('li'); linkify(li, h); return li; }));
+    scrollTo(0, 0);
+  }, win ? 600 : 1500);
+}
+
+$('cases').innerHTML = CASES.map((c, i) => `<button class="case" data-c="${i}">
+  <div class="meta"><span class="tag ${c.mode.toLowerCase()}">${MODE[c.mode]}</span>${c.decay >= .01 ? '<span class="tag em">응급</span>' : ''}<span>증례 ${String(i + 1).padStart(2, '0')}</span></div>
+  <div class="alarm-text">${c.alarm}</div></button>`).join('');
+$('cases').onclick = e => { const b = e.target.closest('[data-c]'); if (b) start(CASES[+b.dataset.c]); };
+$('rand').onclick = () => start(CASES[Math.floor(Math.random() * CASES.length)]);
+$('acts').onclick = e => { const b = e.target.closest('[data-a]'); if (b && !paused) act(b.dataset.a); };
+$('pause').onclick = () => { if (over) return; paused = !paused; $('pause').textContent = paused ? '재개' : '일시정지'; };
+$('quit').onclick = () => { clearInterval(timer); over = true; $('sim').hidden = true; $('pick').hidden = false; };
+$('retry').onclick = () => start(sc);
+$('back').onclick = () => { $('debrief').hidden = true; $('pick').hidden = false; };
+
+// phone layout: bottom tabs, sticky key-vitals strip, toast with the latest result
+const mob = matchMedia('(max-width: 700px)');
+let toastT;
+function toast(text, cls) {
+  if (!mob.matches || $('sim').dataset.tab === 'log') return;
+  const el = $('toast'); el.textContent = text; el.className = 'toast ' + (cls || ''); el.hidden = false;
+  clearTimeout(toastT); toastT = setTimeout(() => el.hidden = true, 4500);
+}
+function tab(p) {
+  $('sim').dataset.tab = p;
+  document.querySelectorAll('#mtabs button').forEach(b => b.classList.toggle('on', b.dataset.t === p));
+  if (p === 'log') $('toast').hidden = true;
+  scrollTo(0, 0);
+}
+$('mtabs').onclick = e => { const b = e.target.closest('[data-t]'); if (b) tab(b.dataset.t); };
+// glossary: dotted-underlined terms open a popup; the sim clock pauses while it is open
+const ALIAS = {};
+for (const [k, [, , al]] of Object.entries(GLOSS)) for (const a of al) ALIAS[a.toLowerCase()] = k;
+const termRe = new RegExp('(?<![A-Za-z])(' + Object.keys(ALIAS).sort((a, b) => b.length - a.length)
+  .map(a => a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')(?![A-Za-z])', 'gi');
+function linkify(el, text) { // first mention of each term per block only
+  el.textContent = ''; const seen = new Set(); let last = 0;
+  for (const m of text.matchAll(termRe)) {
+    const k = ALIAS[m[0].toLowerCase()]; if (seen.has(k)) continue; seen.add(k);
+    el.append(text.slice(last, m.index));
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'term'; b.dataset.g = k; b.textContent = m[0];
+    el.append(b); last = m.index + m[0].length;
+  }
+  el.append(text.slice(last));
+}
+let gHeld = false;
+function showG(k) {
+  const [t, d] = GLOSS[k]; $('g-t').textContent = t; $('g-d').textContent = d;
+  const running = !$('sim').hidden && !over && !paused;
+  $('g-n').hidden = !running;
+  if (running) { paused = gHeld = true; }
+  $('gpop').hidden = false; $('g-x').focus();
+}
+function hideG() { $('gpop').hidden = true; if (gHeld) { paused = gHeld = false; } }
+document.addEventListener('click', e => { const g = e.target.closest('[data-g]'); if (g) showG(g.dataset.g); });
+$('gpop').onclick = e => { if (e.target === $('gpop') || e.target.closest('#g-x')) hideG(); };
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('gpop').hidden) hideG(); });
+$('glist').innerHTML = Object.entries(GLOSS).map(([k, [t]]) => `<div><dt></dt><dd></dd></div>`).join('');
+[...$('glist').children].forEach((div, i) => { const [t, d] = Object.values(GLOSS)[i]; div.children[0].textContent = t; div.children[1].textContent = d; });
+</script>
+
+</html>
